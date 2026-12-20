@@ -16,6 +16,18 @@ let env = new nunjucks.Environment();
 nunjucksDate.setDefaultFormat('YYYY-MM-DD');
 nunjucksDate.install(env);
 
+function getSwiperConfig() {
+    const themeConfig = (hexo.theme.config && hexo.theme.config.swiper) || {};
+    const siteConfig = hexo.config.swiper || {};
+    return Object.assign({}, themeConfig, siteConfig);
+}
+
+function jsValue(value) {
+    return JSON.stringify(value)
+        .replace(/\u2028/g, '\\u2028')
+        .replace(/\u2029/g, '\\u2029');
+}
+
 hexo.extend.filter.register('after_generate', () => {
     // 获取所有文章
     let posts_list = hexo.locals.get('posts').data.slice();
@@ -48,17 +60,22 @@ hexo.extend.filter.register('after_generate', () => {
     swiper_list = swiper_list.reverse();
 
     // 首先获取整体的配置项名称
-    const config = hexo.config.swiper || hexo.theme.config.swiper;
+    const config = getSwiperConfig();
     // 如果配置开启
-    if (!(config && config.enable)) return;
+    if (!config.enable) return;
+    const exclude = Array.isArray(config.exclude)
+      ? config.exclude.filter(Boolean)
+      : String(config.exclude || '').split(',').map(item => item.trim()).filter(Boolean);
+    const layout = config.layout || {};
+    const layoutIndex = Math.max(0, parseInt(layout.index, 10) || 0);
     // 集体声明配置项
     const data = {
       enable_page: config.enable_page ? config.enable_page : 'all',
-      exclude: config.exclude,
+      exclude: exclude,
       timemode: config.timemode ? config.timemode : 'date',
-      layout_type: config.layout.type,
-      layout_name: config.layout.name,
-      layout_index: config.layout.index ? config.layout.index : 0,
+      layout_type: layout.type ? layout.type : 'id',
+      layout_name: layout.name ? layout.name : 'main',
+      layout_index: layoutIndex,
       error_img: config.error_img ? urlFor(config.error_img) : cdn + '/images/loading.gif',
       insertposition: config.insertposition ? config.insertposition : 'afterbegin',
       swiper_title: config.swiper_title ? config.swiper_title : '推广链接',
@@ -79,48 +96,38 @@ hexo.extend.filter.register('after_generate', () => {
     const js_text = `<script src="${data.swiper_js}"></script><script src="${data.custom_js}"></script>`;
 
     // 注入容器声明
-    let get_layout;
+    let get_layout_expression;
     if (data.layout_type === 'class') {// 若指定为class类型的容器
       // 则根据class类名及序列获取容器
-      get_layout = `document.getElementsByClassName('${data.layout_name}')[${data.layout_index}]`;
+      get_layout_expression = `document.getElementsByClassName(${jsValue(data.layout_name)})[${data.layout_index}]`;
     } else if (data.layout_type === 'id') {// 若指定为id类型的容器
       // 直接根据id获取容器
-      get_layout = `document.getElementById('${data.layout_name}')`;
+      get_layout_expression = `document.getElementById(${jsValue(data.layout_name)})`;
     } else {// 若未指定容器类型，默认使用id查询
-      get_layout = `document.getElementById('${data.layout_name}')`;
+      get_layout_expression = `document.getElementById(${jsValue(data.layout_name)})`;
     }
 
     // ── 生成为独立 js 文件（避免内联脚本影响 SEO）──
-    // PJAX 下的 HTML 注入 + Swiper 生命周期统一由 swiper_init.js 通过事件驱动。
+    // 配置文件只保存配置；HTML 注入、首次加载和 PJAX 生命周期统一由 swiper_init.js 接管。
     const swiper_html_escaped = temple_html_text.replace(/  |\r|\n/g, '');
     const swiper_js_content = `
 (function () {
   'use strict';
 
-  /* 暴露配置到全局，供 swiper_init.js 的 PJAX 事件回调使用 */
+  /* 暴露配置到全局，供 swiper_init.js 挂载时读取 */
   window.__SWIPER_CONFIG__ = {
-    epage: '${data.enable_page}',
-    exclude: '${data.exclude}'.split(','),
+    epage: ${jsValue(data.enable_page)},
+    exclude: ${jsValue(data.exclude)},
     get_layout: function () {
-      return ${get_layout};
+      return ${get_layout_expression};
     },
-    insertposition: '${data.insertposition}',
-    html: '${swiper_html_escaped}',
-    name: '${name}'
+    insertposition: ${jsValue(data.insertposition)},
+    html: ${jsValue(swiper_html_escaped)},
+    name: ${jsValue(name)}
   };
 
-  /* 首次加载：路径匹配 → 注入 HTML（Swiper 初始化由 swiper_init.js 负责） */
-  var cfg = window.__SWIPER_CONFIG__;
-  var cpage = location.pathname;
-
-  if (cfg.exclude.some(function (e) { return cpage.indexOf(e) !== -1; })) return;
-  if (cfg.epage !== 'all' && cfg.epage !== cpage) return;
-
-  var parent = cfg.get_layout();
-  if (!parent) return;
-  if (parent.querySelector('.blog-slider')) return;
-
-  parent.insertAdjacentHTML(cfg.insertposition, cfg.html);
+  /* 配置文件可能晚于初始化脚本加载，通过事件通知其立即挂载 */
+  window.dispatchEvent(new Event('shoka:swiper:config'));
 })();
 `;
 
@@ -135,7 +142,7 @@ hexo.extend.filter.register('after_generate', () => {
   },
   hexo.extend.helper.register('priority', () => {
     // 过滤器优先级，priority 值越低，过滤器会越早执行，默认priority是10
-    const pre_priority = hexo.config.swiper.priority || hexo.theme.config.swiper.priority
+    const pre_priority = getSwiperConfig().priority
     const priority = pre_priority ? pre_priority : 10
     return priority
   })
@@ -149,7 +156,7 @@ const swiperNjkSrc = fs.readFileSync(path.join(__dirname, './lib/swiper.njk')).t
 function injectArticleSwiperAssets() {
   if (articleSwiperAssetsInjected) return;
   articleSwiperAssetsInjected = true;
-  const config = hexo.config.swiper || (hexo.theme.config && hexo.theme.config.swiper) || {};
+  const config = getSwiperConfig();
   const swiperCss = config.swiper_css ? urlFor(config.swiper_css) : cdn + '/lib/swiper.min.css';
   const swiperJs = config.swiper_js ? urlFor(config.swiper_js) : cdn + '/lib/swiper.min.js';
   const customCss = config.custom_css ? urlFor(config.custom_css) : cdn + '/lib/swiperstyle.css';
@@ -167,8 +174,8 @@ function injectArticleSwiperAssets() {
 //       缺省跟随配置 swiper.gk_carousel（默认 true）。
 hexo.extend.filter.register('after_post_render', function(data) {
   if (!data || typeof data.content !== 'string') return data;
-  if (data.content.indexOf('class="gk-img"') === -1) return data;
-  const config = hexo.config.swiper || (hexo.theme.config && hexo.theme.config.swiper) || {};
+  if (data.content.indexOf('gk-img') === -1) return data;
+  const config = getSwiperConfig();
   const converted = transformGkGalleries(data.content, gkAutoplayDelay(), config.gk_carousel !== false);
   if (converted !== data.content) {
     data.content = converted;
@@ -215,32 +222,49 @@ function isGkCardHtml(html) {
   return typeof html === 'string' && html.indexOf('class="gk-item"') !== -1;
 }
 
+function hasClassName(attrs, className) {
+  const match = /\bclass\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i.exec(attrs);
+  if (!match) return false;
+  const value = match[1] !== undefined ? match[1] : (match[2] !== undefined ? match[2] : match[3]);
+  return value.split(/\s+/).includes(className);
+}
+
 /**
  * 按 <div> 配对深度查找指定 class 的 div 块，返回 { start, end, html } 列表。
- * 用于在不引入 HTML 解析依赖的前提下定位主题 gk 标签渲染出的结构。
+ * 支持额外属性和多个 class，用于在不引入 HTML 解析依赖的前提下定位 gk 结构。
  */
 function findDivBlocks(html, className) {
   const blocks = [];
   if (typeof html !== 'string') return blocks;
-  const openTag = `<div class="${className}">`;
-  let cursor = html.indexOf(openTag);
-  while (cursor !== -1) {
-    const re = /<div\b|<\/div>/g;
-    re.lastIndex = cursor;
+  const openTagRe = /<div\b([^>]*)>/gi;
+  const depthRe = /<div\b[^>]*>|<\/div\s*>/gi;
+  let cursor = 0;
+  while (cursor < html.length) {
+    openTagRe.lastIndex = cursor;
+    let targetStart = -1;
+    let match;
+    while ((match = openTagRe.exec(html)) !== null) {
+      if (hasClassName(match[1], className)) {
+        targetStart = match.index;
+        break;
+      }
+    }
+    if (targetStart === -1) break;
+
+    depthRe.lastIndex = targetStart;
     let depth = 0;
     let end = -1;
-    let match;
-    while ((match = re.exec(html)) !== null) {
-      if (match[0] === '</div>') {
+    while ((match = depthRe.exec(html)) !== null) {
+      if (match[0].startsWith('</')) {
         depth -= 1;
-        if (depth === 0) { end = re.lastIndex; break; }
+        if (depth === 0) { end = depthRe.lastIndex; break; }
       } else {
         depth += 1;
       }
     }
     if (end === -1) break;
-    blocks.push({ start: cursor, end: end, html: html.slice(cursor, end) });
-    cursor = html.indexOf(openTag, end);
+    blocks.push({ start: targetStart, end: end, html: html.slice(targetStart, end) });
+    cursor = end;
   }
   return blocks;
 }
@@ -255,7 +279,7 @@ function splitGkCards(html) {
 
 /** gk 卡片多图轮播的自动播放间隔（配置 swiper.gk_autoplay，毫秒，默认 0 关闭） */
 function gkAutoplayDelay() {
-  const config = hexo.config.swiper || (hexo.theme.config && hexo.theme.config.swiper) || {};
+  const config = getSwiperConfig();
   const value = config.gk_autoplay === undefined ? 0 : config.gk_autoplay;
   if (value === false || value === 'false') return 0;
   const delay = parseInt(value, 10);
@@ -278,7 +302,7 @@ function stripZoomStyle(imgTag) {
  * 单图卡片与关闭了轮播的条目保持主题原有渲染。运行时初始化见 lib/swiper_init.js。
  */
 function transformGkGalleries(html, autoplay, defaultOn) {
-  if (typeof html !== 'string' || html.indexOf('class="gk-img"') === -1) return html;
+  if (typeof html !== 'string' || html.indexOf('gk-img') === -1) return html;
   const blocks = findDivBlocks(html, 'gk-img');
   // 从后往前替换，避免前面的替换影响后面的索引
   for (let i = blocks.length - 1; i >= 0; i--) {
@@ -316,8 +340,7 @@ function gkCardSlide(card) {
  * 关闭时 {% swiper %} 不会把 gk 卡片拆成 slide，需要 {% swiper gk:true %} 或 style:gk 显式开启。
  */
 function gkSlidesEnabled() {
-  const theme_config = hexo.theme.config || {};
-  const config = hexo.config.swiper || theme_config.swiper || {};
+  const config = getSwiperConfig();
   return config.gk_slides === true;
 }
 

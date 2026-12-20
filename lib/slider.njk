@@ -1,4 +1,4 @@
-<h2 class="divider swiper">{{ swiper_title }}</h2>
+<h2 class="divider">{{ swiper_title }}</h2>
 <div class="segments swiper">
   <div class="blog-slider swiper swiper-fade swiper-horizontal" id="swiper_container">
     <div class="blog-slider__wrp swiper-wrapper" style="transition-duration: 0ms;">
@@ -21,7 +21,7 @@
       {% else %}
       <div class="blog-slider__item swiper-slide pjax">
         <a class="blog-slider__img" onclick="pjax.loadUrl(`{% if item.link %}{{ item.link | safe }}{% else %}{{ item.path | safe }}{% endif %}`);" href="javascript:void(0);" rel="external nofollow noreferrer" alt="{{ item.title }}">
-          <img width="48" height="48" data-src="{{ item.cover | safe }}" alt="" onerror="this.src={{ error_img | safe }}; this.onerror = null;"/>
+          <img width="48" height="48" data-src="{{ item.cover | safe }}" data-fallback="{{ error_img | safe }}" alt=""/>
         </a>
         <div class="blog-slider__content">
           <span class="blog-slider__code">{% if timemode === 'updated' %}{{ item.updated | date }}{% else %}{{ item.date | date }}{% endif %}</span>
